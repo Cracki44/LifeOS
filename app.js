@@ -178,7 +178,7 @@ const fmtTime = (hm) => { if (!hm)
     return ''; const [h, m] = hm.split(':').map(Number); return `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
 const mins = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
 function freshState() {
-    return { v: 1, name: 'CRACKI', theme: 'sky', streakGoal: 80, streakFrom: '', routines: defaultRoutines(), routineDone: {}, habits: defaultHabits(dkey()), log: {}, plans: defaultPlans(), sessions: {}, hm: {}, care: {}, focus: [], timer: { type: 'Study', mins: 25, left: 1500, spent: 0 }, playlists: [], favs: [], recent: [], volume: 0.9, shuffle: false, repeat: 'off', quotes: [], override: {}, notify: false, sent: {}, runs: [], run: null };
+    return { v: 1, name: 'CRACKI', theme: 'sky', streakGoal: 80, streakFrom: '', routines: defaultRoutines(), routineDone: {}, habits: defaultHabits(dkey()), log: {}, plans: defaultPlans(), sessions: {}, hm: {}, care: {}, focus: [], timer: { type: 'Study', mins: 25, left: 1500, spent: 0 }, playlists: [], favs: [], recent: [], volume: 0.9, shuffle: false, repeat: 'off', quotes: [], override: {}, notify: false, sent: {} };
 }
 let S;
 let dbp;
@@ -613,7 +613,6 @@ function pageWorkout() {
     let group = '';
     return `
   <header class="title"><h1>Workout</h1></header>
-  ${runCard()}
   <div class="chips split7">${[1, 2, 3, 4, 5, 6, 0].map(d => btn('wsel', `<span>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d]}</span>`, 'chip' + (d === day ? ' on' : '') + (d === today ? ' now' : ''), String(d))).join('')}</div>
   <section class="card glow"><p class="muted">${isToday ? "Today's workout" : 'Preview'}</p><h2 class="big">${SPLIT[day]}</h2>
     ${day === 6 ? `<p>Recovery builds strength. Sleep well, drink water and enjoy the day off. Nothing to tick, nothing to miss.</p>` : `<p class="muted">${day === 0 ? 'Optional. Do what feels good, or rest.' : `${plan.length} exercises. Warm up for 5 minutes first.`}</p>`}</section>
@@ -1190,174 +1189,6 @@ function openBackup() {
 }
 
 
-// ---- running: GPS tracking and route map ----
-// Active run: S.run. Saved runs: S.runs. A point is [lat, lon, segment]; a new segment starts after a pause or lost signal.
-let runWatch = null, runPos = null, runFixAt = 0, runAcc = 0, runLock = null, runZoom = 0, runView = '';
-const metres = (a, b) => { const r = Math.PI / 180, x = Math.sin((b[0] - a[0]) * r / 2), y = Math.sin((b[1] - a[1]) * r / 2); return 12742000 * Math.asin(Math.sqrt(x * x + Math.cos(a[0] * r) * Math.cos(b[0] * r) * y * y)); };
-const runMs = (r) => !r ? 0 : r.ms + (r.since ? Date.now() - r.since : 0);
-const km = (m) => (m / 1000).toFixed(2);
-const pace = (ms, m) => { if (m < 50 || !ms)
-    return '–'; const s = Math.round(ms / m); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
-/** Street map tiles (OpenStreetMap) with the route drawn on top. The route still shows when tiles cannot load. */
-function runMap(pts, here, zoom = 0) {
-    const all = pts.length ? pts : here ? [here] : [];
-    if (!all.length)
-        return '<div class="empty">The map appears when GPS finds you.</div>';
-    const W = 360, H = 300, merc = (p) => { const s = Math.sin(p[0] * Math.PI / 180); return [(p[1] + 180) / 360, .5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)]; };
-    const xy = all.map(merc), xs = xy.map(p => p[0]), ys = xy.map(p => p[1]);
-    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const fit = Math.floor(Math.log2(Math.min((W - 50) / (256 * (x1 - x0 || 1e-9)), (H - 50) / (256 * (y1 - y0 || 1e-9)))));
-    const z = Math.max(2, Math.min(19, Math.min(17, fit) + zoom)), size = 256 * 2 ** z;
-    // When zoomed in, centre on the runner; otherwise on the whole route.
-    const mid = zoom > 0 ? merc(here || all[all.length - 1]) : [(x0 + x1) / 2, (y0 + y1) / 2];
-    const left = mid[0] * size - W / 2, top = mid[1] * size - H / 2;
-    const at = (p) => { const [x, y] = merc(p); return `${(x * size - left).toFixed(1)},${(y * size - top).toFixed(1)}`; };
-    let tiles = '';
-    for (let x = Math.floor(left / 256); x * 256 < left + W; x++)
-        for (let y = Math.floor(top / 256); y * 256 < top + H; y++)
-            if (x >= 0 && y >= 0 && x < 2 ** z && y < 2 ** z)
-                tiles += `<image href="https://tile.openstreetmap.org/${z}/${x}/${y}.png" x="${x * 256 - left}" y="${y * 256 - top}" width="256" height="256"/>`;
-    const segs = {};
-    pts.forEach(p => (segs[p[2]] ||= []).push(at(p)));
-    const dot = (p, cls) => { const [x, y] = at(p).split(','); return `<circle class="${cls}" cx="${x}" cy="${y}" r="6"/>`; };
-    return `<svg class="map" viewBox="0 0 ${W} ${H}" role="img" aria-label="Map of your route">${tiles}${Object.values(segs).map(l => `<polyline class="route" points="${l.join(' ')}"/>`).join('')}${pts.length ? dot(pts[0], 'start') : ''}${here || pts.length ? dot(here || pts[pts.length - 1], 'end') : ''}</svg><a class="muted small" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>`;
-}
-const gpsText = () => !S.run?.since ? 'Paused' : !runFixAt || Date.now() - runFixAt > 15000 ? 'Searching for GPS…' : runAcc > 30 ? `Weak GPS (±${Math.round(runAcc)} m). Move to open sky.` : `GPS good (±${Math.round(runAcc)} m)`;
-function runLive() {
-    const r = S.run;
-    if (!r || !$('#rkm'))
-        return;
-    $('#rkm').textContent = km(r.dist);
-    $('#rclock').textContent = clockStr(Math.floor(runMs(r) / 1000));
-    $('#rpace').textContent = pace(runMs(r), r.dist);
-    $('#rgps').textContent = gpsText();
-}
-function drawRunMap() { const m = $('#rmap'); if (m && S.run)
-    m.innerHTML = runMap(S.run.pts, runPos, runZoom); }
-function onFix(g) {
-    const r = S.run;
-    if (!r?.since)
-        return;
-    const c = g.coords, now = Date.now(), lost = runFixAt && now - runFixAt > 30000;
-    runFixAt = now;
-    runAcc = c.accuracy;
-    if (c.accuracy > 30)
-        return runLive();
-    runPos = [+c.latitude.toFixed(5), +c.longitude.toFixed(5)];
-    if (lost && r.last) {
-        r.seg++;
-        r.last = null;
-    }
-    const d = r.last ? metres(r.last, runPos) : 0, secs = r.last ? (now - r.last[2]) / 1000 : 0;
-    // Ignore GPS jitter while standing still, and impossible jumps.
-    if (!r.last || (d >= Math.max(5, c.accuracy / 2) && d / Math.max(secs, 1) < 12)) {
-        r.dist += d;
-        r.last = [...runPos, now];
-        r.pts.push([...runPos, r.seg]);
-        while (r.dist >= (r.splits.length + 1) * 1000)
-            r.splits.push(runMs(r) - r.splits.reduce((a, b) => a + b, 0));
-        save();
-        drawRunMap();
-    }
-    runLive();
-}
-function onFixError(e) {
-    if (e.code !== 1)
-        return runLive();
-    pauseRun();
-    save();
-    render();
-    toast('Location is blocked. Allow it for this site in your browser settings, then tap Resume.');
-}
-async function keepAwake() { try {
-    if (S.run?.since && !document.hidden)
-        runLock = await navigator.wakeLock?.request('screen');
-}
-catch { } }
-function watchRun() {
-    runFixAt = 0;
-    runWatch = navigator.geolocation.watchPosition(onFix, onFixError, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
-    keepAwake();
-}
-function stopWatch() {
-    if (runWatch !== null)
-        navigator.geolocation.clearWatch(runWatch);
-    runWatch = null;
-    runLock?.release().catch(() => { });
-    runLock = null;
-}
-function startRun() {
-    if (!navigator.geolocation)
-        return toast('This device cannot share its location.');
-    if (!S.run) {
-        S.run = { start: Date.now(), ms: 0, dist: 0, pts: [], splits: [], seg: 0, last: null };
-        runPos = null;
-        runZoom = 0;
-    }
-    S.run.since = Date.now();
-    S.run.last = null;
-    if (S.run.pts.length)
-        S.run.seg++;
-    watchRun();
-}
-function pauseRun() {
-    if (S.run?.since) {
-        S.run.ms += Date.now() - S.run.since;
-        delete S.run.since;
-    }
-    stopWatch();
-}
-function finishRun() {
-    pauseRun();
-    const r = S.run;
-    if (r.dist < 20) {
-        confirmBox('Discard run?', 'Less than 20 m was recorded, so there is nothing to save.', 'Discard', () => { S.run = null; save(); render(); });
-        return;
-    }
-    // Keep points about 10 m apart so saved runs stay small.
-    let kept;
-    const pts = r.pts.filter((p, i) => { const keep = !kept || p[2] !== kept[2] || metres(kept, p) >= 10 || i === r.pts.length - 1 || r.pts[i + 1][2] !== p[2]; if (keep)
-        kept = p; return keep; });
-    S.runs.unshift({ id: uid(), start: r.start, ms: r.ms, dist: Math.round(r.dist), pts, splits: r.splits });
-    S.run = null;
-    toast('Run saved.');
-}
-function addRun() {
-    modal('Add a run by hand', field('date', 'Date', dkey(), 'date', `max="${dkey()}"`) + field('km', 'Distance (km)', '', 'number', 'min="0" step="0.01" inputmode="decimal"') + field('min', 'Time (minutes)', '', 'number', 'min="0" step="0.1" inputmode="decimal"'), f => {
-        if (!f.date || !(+f.km > 0) || !(+f.min > 0))
-            return toast('Enter date, distance and time.');
-        S.runs.push({ id: uid(), start: parseKey(f.date).getTime(), ms: +f.min * 60000, dist: Math.round(+f.km * 1000), pts: [], splits: [] });
-        S.runs.sort((a, b) => b.start - a.start);
-        save();
-        closeModal();
-        render();
-    });
-}
-const runDay = (r) => dkey(new Date(r.start));
-const sumDist = (list) => list.reduce((a, r) => a + r.dist, 0);
-function runCard() {
-    const week = S.runs.filter(r => weekStart(runDay(r)) === weekStart(dkey()));
-    return `<section class="card glow"><header class="row"><h2>Running</h2><span class="muted">${week.length} run${week.length === 1 ? '' : 's'} · ${km(sumDist(week))} km this week</span></header><a class="primary runlink" href="#run">${S.run ? 'Return to current run' : 'Open run tracker'}</a></section>`;
-}
-function pageRun() {
-    const r = S.run;
-    const week = S.runs.filter(x => weekStart(runDay(x)) === weekStart(dkey()));
-    const weeks = Array.from({ length: 6 }, (_, i) => { const a = addDays(weekStart(dkey()), -7 * (5 - i)); return { label: fmtDate(a), value: sumDist(S.runs.filter(x => weekStart(runDay(x)) === a)) / 1000 }; });
-    const max = Math.max(1, ...weeks.map(w => w.value));
-    const seen = S.runs.find(x => x.id === runView);
-    return `
-  <header class="title"><h1>Run</h1><a class="ghost" href="#workout">Back</a></header>
-  <section class="card glow"><div class="stats"><div class="stat"><b id="rkm">${km(r?.dist || 0)}</b><span>km</span></div><div class="stat"><b id="rclock">${clockStr(Math.floor(runMs(r) / 1000))}</b><span>time</span></div><div class="stat"><b id="rpace">${pace(runMs(r), r?.dist || 0)}</b><span>min per km</span></div></div>
-  ${r ? `<p class="muted small" id="rgps" role="status">${gpsText()}</p><div id="rmap">${runMap(r.pts, runPos, runZoom)}</div>
-  <div class="row">${btn('runZoom', 'Zoom out', 'chip', '-1')}${btn('runZoom', 'Whole route', 'chip', '0')}${btn('runZoom', 'Zoom in', 'chip', '1')}</div>
-  ${r.since ? btn('runPause', 'Pause', 'primary') : btn('runStart', 'Resume', 'primary')}${btn('runFinish', 'Finish and save', 'ghost')}${btn('runDiscard', 'Discard', 'ghost danger')}` : btn('runStart', 'Start run', 'primary')}</section>
-  <p class="notice">Keep LIFEOS open with the screen on while you run. Locking the phone or switching apps can stop GPS. Run somewhere safe and watch the road, not the screen.</p>
-  <section class="card"><h2>Totals</h2><div class="stats">${stat(S.runs.length, 'Runs')}${stat(km(sumDist(S.runs)), 'Total km')}${stat(km(Math.max(0, ...S.runs.map(x => x.dist))), 'Longest km')}${stat(week.length, 'Runs this week')}${stat(km(sumDist(week)), 'km this week')}</div></section>
-  <section class="card"><h2>Weekly distance (km)</h2>${bars(weeks.map(w => ({ ...w, max, text: w.value.toFixed(1) })))}</section>
-  ${seen ? `<section class="card"><header class="row"><h2>${fmtDate(runDay(seen))} · ${km(seen.dist)} km</h2>${btn('runShow', 'Close', 'chip', '')}</header>${seen.pts.length ? runMap(seen.pts) : '<p class="muted">Added by hand, so there is no map.</p>'}${seen.splits.length ? `<ul class="list">${seen.splits.map((ms, i) => `<li><div><b>Km ${i + 1}</b></div><span>${pace(ms, 1000)} min</span></li>`).join('')}</ul>` : ''}${btn('runDelete', 'Delete this run', 'ghost danger', seen.id)}</section>` : ''}
-  <section class="card"><h2>History</h2>${S.runs.length ? `<ul class="list">${S.runs.slice(0, 30).map(x => `<li><div><b>${km(x.dist)} km</b><span>${fmtDate(runDay(x), { weekday: 'short', day: 'numeric', month: 'short' })} · ${clockStr(Math.floor(x.ms / 1000))} · ${pace(x.ms, x.dist)} /km</span></div>${btn('runShow', 'View', 'chip', x.id)}</li>`).join('')}</ul>` : '<div class="empty">Saved runs appear here.</div>'}${btn('runAdd', icon('plus') + 'Add a run by hand', 'ghost')}</section>`;
-}
-
 // Day chat: simple typed commands that run on the device (not an AI).
 const chatLog = [];
 function setHoliday(k, holiday) {
@@ -1416,7 +1247,7 @@ function say(text) {
 }
 
 
-const PAGES = { home: pageHome, habits: pageHabits, workout: pageWorkout, healthmax: pageHealthmax, music: pageMusic, run: pageRun };
+const PAGES = { home: pageHome, habits: pageHabits, workout: pageWorkout, healthmax: pageHealthmax, music: pageMusic };
 const route = () => PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'home';
 let lastRoute = '', shownDay = '', shownNext = 0, shownGreet = '';
 function render() {
@@ -1429,7 +1260,7 @@ function render() {
     main.classList.toggle('enter', r !== lastRoute);
     main.innerHTML = (storageOK ? '' : '<p class="notice">This browser is blocking storage, so changes will be lost on close. Leave private mode or allow site data.</p>') + PAGES[r]();
     open.forEach(id => main.querySelector(`details[data-keep="${id}"]`)?.setAttribute('open', ''));
-    document.querySelectorAll('nav a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + (r === 'run' ? 'workout' : r)));
+    document.querySelectorAll('nav a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + r));
     window.scrollTo(0, r === lastRoute ? y : 0);
     lastRoute = r;
     shownDay = dkey();
@@ -1481,7 +1312,6 @@ function tick() {
     const f = $('#ftime');
     if (f)
         f.textContent = clockStr(timerLeft());
-    runLive();
     checkReminders(now);
 }
 function resetToday(what) {
@@ -1537,11 +1367,6 @@ const ACTIONS = {
         s.startedAt = Date.now(); },
     rest: a => { restEnds = +a ? Date.now() + +a * 1000 : 0; const r = $('#rtime'); if (r)
         r.textContent = clockStr(+a); toast(+a ? `Resting ${a} seconds.` : 'Rest timer stopped.'); return false; },
-    runStart: startRun, runPause: pauseRun, runFinish: finishRun,
-    runDiscard: () => { confirmBox('Discard this run?', 'It will not be saved.', 'Discard', () => { pauseRun(); S.run = null; save(); render(); }); return false; },
-    runZoom: a => { runZoom = +a ? Math.max(-6, Math.min(5, runZoom + +a)) : 0; drawRunMap(); return false; },
-    runShow: a => { runView = a; }, runAdd: () => { addRun(); return false; },
-    runDelete: a => { confirmBox('Delete run?', 'This removes it from your history.', 'Delete', () => { S.runs = S.runs.filter(x => x.id !== a); save(); render(); }); return false; },
     finish: finishWorkout, editEx: a => { editExercise(a); return false; },
     delEx: a => { const [d, id] = a.split('|'); const e = S.plans[+d].find(x => x.id === id); confirmBox('Remove exercise?', e.name, 'Remove', () => { S.plans[+d] = S.plans[+d].filter(x => x.id !== id); save(); render(); }); return false; },
     hm: toggleHm, hmSkip: skipHm, care: toggleCare,
@@ -1622,18 +1447,11 @@ document.addEventListener('input', e => {
 document.addEventListener('pointerdown', chartPointer);
 document.addEventListener('pointermove', chartPointer);
 window.addEventListener('hashchange', () => { closeModal(); render(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) {
-    tick();
-    keepAwake();
-} });
+document.addEventListener('visibilitychange', () => { if (!document.hidden)
+    tick(); });
 (async () => {
     await loadState();
     await loadTracks();
-    // The app was closed during a run: pause it at the last recorded point.
-    if (S.run?.since) {
-        S.run.ms += Math.max(0, (S.run.last?.[2] || S.run.since) - S.run.since);
-        delete S.run.since;
-    }
     $('nav').innerHTML = [['home', 'Home'], ['habits', 'Habits'], ['workout', 'Workout'], ['healthmax', 'Healthmax'], ['music', 'Music']].map(([r, l]) => `<a href="#${r}">${icon(r)}<span>${l}</span></a>`).join('');
     save();
     render();
